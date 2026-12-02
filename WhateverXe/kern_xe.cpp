@@ -19203,6 +19203,29 @@ void XE::wrapTGLDisableAUXPower(void *power, uint32_t ddi) {
 	}
 }
 
+// -wex-tgl-edp-refdiag: software-only boundary receipts around the native AUX
+// entry. No additional MMIO or power references: the real donor AUX_CTL and
+// ACK values are captured by the original ReadRegister32/WriteRegister32
+// intercepts INSIDE native lock ownership. Kept out of wrapTGLRunAUX so its
+// body stays the plain no-eDP/observer/native sequence.
+__attribute__((noinline)) void XE::tglRunAUXWitness(void *port, bool done, uint32_t result) {
+	auto self=callbackXE;
+	if(!self || !self->tglEDPRefDiagRequested || !self->tglActive ||
+	   !self->tglObservationController || !port)return;
+	auto p=static_cast<uint8_t *>(port);
+	auto cfg=*reinterpret_cast<uint32_t **>(p+0x548);
+	if(!cfg || cfg[0]!=0)return;
+	auto controller=static_cast<uint8_t *>(self->tglObservationController);
+	auto power=*reinterpret_cast<uint8_t **>(controller+0xC8);
+	uint32_t nativeAux=UINT32_MAX,nativeDDI=UINT32_MAX;
+	if(power && *reinterpret_cast<void **>(power+0x10)==controller) {
+		nativeAux=*reinterpret_cast<uint32_t *>(power+0x54);
+		nativeDDI=*reinterpret_cast<uint32_t *>(power+0x30);
+	}
+	tglAUXRecord(port,14,done,result,UINT32_MAX,UINT32_MAX,
+	             UINT32_MAX,UINT32_MAX,nativeAux,nativeDDI,cfg[2],cfg[3]);
+}
+
 uint32_t XE::wrapTGLRunAUX(void *port, uint32_t command, uint32_t *packet, uint32_t length, bool flag) {
 	// No-eDP is explicit wiring intent. DDI0 alone is not evidence of absence:
 	// the same physical connector can be configured for external DP or HDMI.
@@ -19216,33 +19239,13 @@ uint32_t XE::wrapTGLRunAUX(void *port, uint32_t command, uint32_t *packet, uint3
 			return kIOReturnNoDevice;
 		}
 	}
- // Software-only boundary receipts. No additional MMIO or power references:
- // the real donor AUX_CTL and ACK values are captured by the original
- // ReadRegister32/WriteRegister32 intercepts INSIDE native lock ownership.
- auto witness = [&](bool done, uint32_t result) {
-  auto self=callbackXE;
-  if(!self || !self->tglEDPRefDiagRequested || !self->tglActive ||
-     !self->tglObservationController || !port)return;
-  auto p=static_cast<uint8_t *>(port);
-  auto cfg=*reinterpret_cast<uint32_t **>(p+0x548);
-  if(!cfg || cfg[0]!=0)return;
-  auto controller=static_cast<uint8_t *>(self->tglObservationController);
-  auto power=*reinterpret_cast<uint8_t **>(controller+0xC8);
-  uint32_t nativeAux=UINT32_MAX,nativeDDI=UINT32_MAX;
-  if(power && *reinterpret_cast<void **>(power+0x10)==controller) {
-   nativeAux=*reinterpret_cast<uint32_t *>(power+0x54);
-   nativeDDI=*reinterpret_cast<uint32_t *>(power+0x30);
-  }
-  tglAUXRecord(port,14,done,result,UINT32_MAX,UINT32_MAX,
-               UINT32_MAX,UINT32_MAX,nativeAux,nativeDDI,cfg[2],cfg[3]);
- };
 	const auto header = packet && length >= 4 ? packet[0] : 0;
 	const uint32_t args = length | (static_cast<uint32_t>(flag) << 16);
-	witness(false,0);
+	tglRunAUXWitness(port, false, 0);
 	tglAUXRecord(port, 0, false, 0, command, args, header, header);
 	const auto result = FunctionCast(wrapTGLRunAUX, callbackXE->orgTGLRunAUX)(port, command, packet, length, flag);
 	tglAUXRecord(port, 0, true, result, command, args, header, packet && length >= 4 ? packet[0] : 0);
-	witness(true,result);
+	tglRunAUXWitness(port, true, result);
 	return result;
 }
 
