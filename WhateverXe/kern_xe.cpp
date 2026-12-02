@@ -12394,6 +12394,15 @@ static void xelpVideoIRQ(void *bridge,uint64_t *events) {
 }
 
 
+// Kept out of processTGLAccelerator so that frame stays within the kernel
+// stack budget (tools/check_boot_stack.py): IGInterruptBridge::
+// disableInterrupts entry bytes for the optional S0 sleep hook.
+static __attribute__((noinline)) bool tglS0IRQEntryMatches(mach_vm_address_t address,size_t size) {
+    static const uint8_t entry[] {0x55,0x48,0x89,0xE5,0x53,0x50,0x48,0x89,0xFB};
+    return size>=0x4A778+sizeof(entry) &&
+        !memcmp(reinterpret_cast<void *>(address+0x4A778),entry,sizeof(entry));
+}
+
 bool XE::processTGLAccelerator(KernelPatcher &patcher, size_t index, mach_vm_address_t address, size_t size) {
  if(adlnDetected && tglAcceleratorRequested)dsiBackingHooksReady=processDSIBackingHooks(patcher,index,address,size);
  // Framebuffer-only mode must never enter the donor accelerator probe.
@@ -12880,9 +12889,7 @@ bool XE::processTGLAccelerator(KernelPatcher &patcher, size_t index, mach_vm_add
 				auto loadSite=reinterpret_cast<uint8_t *>(address+0x3AA02);
 				hostOK=hostOK && size>0x3AA47 && !memcmp(loadSite,loadBlock,sizeof(loadBlock));
 				// Check the optional S0 ABI before the host route rewrites the IRQ entry.
-                const uint8_t s0IRQEntry[] {0x55,0x48,0x89,0xE5,0x53,0x50,0x48,0x89,0xFB};
-                const bool s0IRQEntryQualified=hostOK && size>=0x4A778+sizeof(s0IRQEntry) &&
-                 !memcmp(reinterpret_cast<void *>(address+0x4A778),s0IRQEntry,sizeof(s0IRQEntry));
+                const bool s0IRQEntryQualified=hostOK && tglS0IRQEntryMatches(address,size);
                 if (hostOK) hostOK=patcher.routeMultiple(index,host,arrsize(host),address,size);
                 // Qualify the complete parent bank owner, its native bank0
                 // readers and service consumer before installing retry ownership.
