@@ -132,6 +132,7 @@
     "-tgltc-aux"
   ],
   "-wex-tbt-aux": [],
+  "-wex-tbt-dp": [],
   "-wex-tc-bootstrap": [
     "-tgltc-bootstrap"
   ],

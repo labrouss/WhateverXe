@@ -10,6 +10,8 @@ struct TGLTBTAux {
  static constexpr uint32_t HPD=0x44470,WellControl=0x45444;
  static constexpr uint32_t Busy=1U<<31,Done=1U<<30,Timeout=1U<<28,ReceiveError=1U<<25,TBT=1U<<11;
  static constexpr uint32_t W1C=Done|Timeout|ReceiveError;
+ // Hardware keeps the last reply length here; it is not a setting.
+ static constexpr uint32_t LastSize=0x1FU<<20;
  enum class Status:uint32_t {NotRun,Success,NoSink,Unavailable,InUse,NoAnswer,ShortReply,Rejected,RestoreFailed};
  struct Port {
   Status status {Status::NotRun};
@@ -77,7 +79,7 @@ private:
   if(idle)io.write(ctl,p.controlBefore&~(W1C|Busy));
   p.controlAfter=io.read(ctl);p.wellAfter=io.read(WellControl);
   p.restored=idle && p.controlAfter!=UINT32_MAX && p.wellAfter!=UINT32_MAX &&
-   (p.controlAfter&~W1C)==(p.controlBefore&~W1C) &&
+   !((p.controlAfter^p.controlBefore)&~(W1C|LastSize)) &&
    (p.wellAfter&request(tc))==(p.wellBefore&request(tc));
   if(!p.restored)p.status=Status::RestoreFailed;
  }

@@ -57,6 +57,22 @@ int main() {
         assert(Display12SSTRoutes{}.resolve(d,0,1,panel)==(d<2));
         if(d<2)assert(panel.panel && !panel.needsLease() && !panel.auxParentPG && panel.retainComboAUX());
     }
+    // Thunderbolt-alt is a third live mode of TC1..4: donor mode 2, PW3 for
+    // lanes and AUX, and no DDI IO well (Linux skips ddi_io_power for tbt-alt).
+    for(unsigned d=0;d<9;++d) {
+        const auto bit=1U<<d;const bool tc=d>=3 && d<=6;
+        const Display12SSTRoutes t{0,bit,bit,0,bit};
+        const auto r=t.external(d,2);assert(r.valid()==tc);
+        assert(!Display12SSTRoutes({0,bit,bit}).external(d,2).valid());
+        assert((!Display12SSTRoutes{bit,0,0,0,bit}.eligible(d)));
+        assert(t.external(d,3).valid()==(d>=3) && t.external(d,4).valid()==(d>=3));
+        if(!tc)continue;
+        assert(r.transport==Display12SSTRoute::Transport::Thunderbolt && r.needsLease() && !r.retainComboAUX());
+        assert(!r.ioPowerMask() && t.external(d,3).ioPowerMask()==3U<<(2*d) && t.external(d,4).ioPowerMask()==3U<<(2*d));
+        assert(r.mainPowerMask(0)==0x3f && r.mainPowerMask(1)==0x3f && r.mainPowerMask(2)==0xff);
+        assert((Display12SSTRoutes{0,0,bit,0,bit}.auxParentPG(d)==3) && (Display12SSTRoutes{0,0,bit}.auxParentPG(d)==0));
+        assert((Display12SSTRoutes{0,0,0,0,bit}.eligible(d)));
+    }
     assert((!Display12SSTRoutes{~0U,0,0}.eligible(9)));
     assert((!Display12SSTRoutes{~0U,0,0}.eligible(~0U)));
     // Firmware intent and qualified backend are an intersection. Automatic

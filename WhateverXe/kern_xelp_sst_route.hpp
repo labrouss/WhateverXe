@@ -7,13 +7,15 @@
 
 namespace XELP {
 struct Display12SSTRoute {
-    enum class Transport : uint8_t { None, Combo, DekelLegacy, DekelAlt };
+    enum class Transport : uint8_t { None, Combo, DekelLegacy, DekelAlt, Thunderbolt };
     uint32_t ddi {}, ddiBuffer {}, mode {}, lanePG {}, auxParentPG {};
     Transport transport {Transport::None};
     bool panel {};
     bool valid() const {return transport!=Transport::None;}
     bool needsLease() const {return valid() && !panel;}
     bool retainComboAUX() const {return transport==Transport::Combo;}
+    // Thunderbolt owns the PHY lanes, so there is no DDI IO well to acquire.
+    uint32_t ioPowerMask() const {return !valid() || transport==Transport::Thunderbolt?0:3U<<(2*ddi);}
     uint32_t lanePowerMask() const {return valid()?(1U<<(2*lanePG))-1:0;}
     uint32_t powerGroup(uint32_t pipe) const {
         // Pipe A/B/C require PW1/PW3/PW4, independently of lane consumers.
@@ -32,7 +34,7 @@ struct Display12SSTRoute {
 // Keeping the three transports separate prevents TC-numbered Combo ports from
 // accidentally acquiring Dekel/FIA semantics.
 struct Display12SSTRoutes {
-    uint32_t combo {}, legacy {}, alt {}, panel {};
+    uint32_t combo {}, legacy {}, alt {}, panel {}, tbt {};
     Display12SSTRoute external(uint32_t ddi,uint32_t mode) const {
         Display12SSTRoute r;
         if(ddi>=9)return r;
@@ -40,13 +42,15 @@ struct Display12SSTRoutes {
         // A TC-capable receptacle may offer both legacy DP and DP-alt. Only
         // the acquired native mode selects the live transport; candidates do
         // not imply ownership. Combo and Dekel on the same DDI are conflicting.
-        if((combo&bit) && ((legacy|alt)&bit))return r;
-        const bool c=mode==1 && (combo&bit),l=mode==4 && (legacy&bit),a=mode==3 && (alt&bit);
-        if((!c && !l && !a) || (!c && ddi<3))return r;
+        if((combo&bit) && ((legacy|alt|tbt)&bit))return r;
+        const bool c=mode==1 && (combo&bit),l=mode==4 && (legacy&bit),a=mode==3 && (alt&bit),
+            t=mode==2 && ddi<=6 && (tbt&bit);
+        if((!c && !l && !a && !t) || (!c && ddi<3))return r;
         r.ddi=ddi;r.ddiBuffer=0x64000+0x100*ddi;
         r.transport=c?Display12SSTRoute::Transport::Combo:
-            l?Display12SSTRoute::Transport::DekelLegacy:Display12SSTRoute::Transport::DekelAlt;
-        r.mode=c?1:l?4:3;
+            l?Display12SSTRoute::Transport::DekelLegacy:
+            t?Display12SSTRoute::Transport::Thunderbolt:Display12SSTRoute::Transport::DekelAlt;
+        r.mode=c?1:l?4:t?2:3;
         r.lanePG=ddi<3?1:3;
         // DP-alt uses its TC ownership/power lifecycle. Fixed DP needs an
         // explicit parent ref even with no active pipe, including Combo A.
@@ -55,14 +59,23 @@ struct Display12SSTRoutes {
     }
     Display12SSTRoute fixed(uint32_t ddi) const {
         if(ddi<2 && (panel&(1U<<ddi))) {
-            if((combo|legacy|alt)&(1U<<ddi))return {};
+            if((combo|legacy|alt|tbt)&(1U<<ddi))return {};
             Display12SSTRoute r;
             if(resolve(ddi,0,1,r)){r.auxParentPG=1;return r;}
         }
         const auto r=external(ddi,1);
         return r.valid()?r:external(ddi,4);
     }
-    bool eligible(uint32_t ddi) const {return fixed(ddi).needsLease() || external(ddi,3).needsLease();}
+    // Native mode 2 holds an AUX well reference while connected. That well is
+    // inside PW3 even with every pipe stopped. Constant for the port: the
+    // current live mode must not change which parent a reference releases.
+    uint32_t auxParentPG(uint32_t ddi) const {
+        const auto r=fixed(ddi);
+        return r.auxParentPG?r.auxParentPG:external(ddi,2).auxParentPG;
+    }
+    bool eligible(uint32_t ddi) const {
+        return fixed(ddi).needsLease() || external(ddi,3).needsLease() || external(ddi,2).needsLease();
+    }
     bool resolve(uint32_t ddi,uint32_t kind,uint32_t mode,Display12SSTRoute &out) const {
         out={};
         // Preserve the qualified donor's native Combo panel path. Panel

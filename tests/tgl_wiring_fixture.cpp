@@ -14,12 +14,13 @@ struct OSData:OSObject {
 struct IOService {OSObject *property {};unsigned reads {};OSObject *getProperty(const char *n){assert(!strcmp(n,"tgl-tc-wiring"));++reads;return property;}};
 struct IORegistryEntry {
  uint32_t record[10] {},candidates {};unsigned writes {};
- void setProperty(const char *name,uint32_t value,unsigned bits){assert(bits==32);if(!strcmp(name,"WhateverXeDPAltCandidates"))return;assert(!strcmp(name,"WhateverXeTCDPCandidates"));candidates=value;}
+ void setProperty(const char *name,uint32_t value,unsigned bits){assert(bits==32);if(!strcmp(name,"WhateverXeDPAltCandidates") || !strcmp(name,"WEXTBTDPCandidates"))return;assert(!strcmp(name,"WhateverXeTCDPCandidates"));candidates=value;}
  static IORegistryEntry *getRegistryRoot(){static IORegistryEntry r;return &r;}
  void setProperty(const char *name,const void *data,unsigned length){assert(!strcmp(name,"TGLTCWiring")&&length==sizeof(record));memcpy(record,data,length);++writes;}
 };
 #define OSDynamicCast(type,p) dynamic_cast<type*>(p)
 #define FunctionCast(f,p) reinterpret_cast<decltype(&f)>(p)
+static bool tbtArgument;static bool checkKernelArgument(const char *n){assert(!strcmp(n,"-wex-tbt-dp"));return tbtArgument;}
 struct XE {
  bool adlsDisplaySelected=false;AlderLakeS::Wiring adlsWiring;
  bool tglActive=true;
@@ -69,7 +70,12 @@ int main(){
   object.firmwarePorts.port[d]={0x60d6,0,0,aux[d-3],0xc0,3};
   assert(XE::tglLoadTCWiring(&absent));const auto expected=d<=6?1U<<d:0;
   assert(object.tglTCAutoCandidates==expected && object.tglDPAltCandidates==expected);
+  // Thunderbolt is never admitted without the explicit argument.
+  assert(!object.tglTBTCandidates && !object.tglDPSSTMode(d,2) && object.tglTCModeAllowed(d,2)==!expected);
   if(expected){assert(object.tglTCModeAllowed(d,3));object.tglDPAltCandidates=0;assert(!object.tglTCModeAllowed(d,3));}
+  object.tglTCWiringLoaded=false;tbtArgument=true;assert(XE::tglLoadTCWiring(&absent));tbtArgument=false;
+  assert(object.tglTBTCandidates==expected && object.tglDPSSTMode(d,2)==bool(expected));
+  assert(object.tglAUXParentEligible(d)==bool(expected) && (!expected || (object.tglTCModeAllowed(d,2) && object.tglAUXParentPG(d)==3)));
  }
  // Present-invalid must never fall back to the known machine's preset.
  OSObject wrongType;auto good=property(1u<<4,0,0);

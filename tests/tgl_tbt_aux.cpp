@@ -29,7 +29,7 @@ struct Dock {
   written.push_back(a);
   if(a==0x45444){r[a]=v&~0x3FC0000u;r[a]|=v&0x2A80000u;return;}
   if(a!=0x64310){r[a]=v;return;}
-  if(!(v&0x80000000u)){const auto sticky=r[a]&0x52000000u&~v;r[a]=(v&~0x52000000u)|sticky;return;}
+  if(!(v&0x80000000u)){const auto sticky=r[a]&0x52000000u&~v;r[a]=(v&~0x53F00000u)|sticky|(r[a]&0x01F00000u);return;}
   ++commands;polls=2;
   assert(v&(1u<<11));                  // routed over Thunderbolt
   assert(!(v&(1u<<29)));               // never raises a native interrupt
@@ -37,7 +37,7 @@ struct Dock {
   assert(r[0x45444]&(1u<<19));         // AUX_TBT1 requested while in use
   const auto header=r[0x64314];const auto addr=(header>>8)&0xFFFFF;const unsigned n=(header&0xFF)+1;
   assert(header>>28==9);               // native READ only
-  r[a]=v&0x0DFFFFFF&~0x01F00000u;
+  r[a]=v&0x0DFFFFFF&~0x01F00000u; // reply length replaces the field below
   if(!answers){r[a]|=1u<<28;return;}
   if(errors){--errors;r[a]|=(1u<<30)|(1u<<25);return;}
   uint8_t reply[20] {};unsigned count=n+1;
@@ -52,7 +52,7 @@ struct Dock {
 using S=TGLTBTAux::Status;
 static void restored(Dock &d,const TGLTBTAux::Result &r){
  assert(r.ports[0].restored);
- assert((d.r[0x64310]&~0x52000000u)==(0x7D4003FFu&~0x52000000u));assert(d.r[0x45444]==0xC0);
+ assert((d.r[0x64310]&~0x53F00000u)==(0x7D4003FFu&~0x53F00000u));assert(d.r[0x45444]==0xC0);
 }
 int main(){
  {Dock d;TGLTBTAux::Result r;TGLTBTAux::run(d,r);auto &p=r.ports[0];
