@@ -99,6 +99,7 @@ void endTGLBootMode(void *path) {
 #include "kern_tgl_tc_cold.hpp"
 #include "kern_tgl_boot_readout.hpp"
 #include "kern_tgl_tbt_aux.hpp"
+#include "kern_tgl_tbt_dp.hpp"
 #include "kern_tgl_start_order.hpp"
 #include "kern_donor.hpp"
 #include "kern_tgl_csb.hpp"
@@ -15667,6 +15668,10 @@ bool XE::tglLoadTCWiring(IOService *provider) {
  if(!property && XELP::displayAdapter(self->xeProfile.family)==XELP::DisplayAdapter::TGL)
   self->tglDPAltCandidates=self->firmwarePorts.tglDPAltCandidates(self->tglAUXParentMask&0x78);
  IORegistryEntry::getRegistryRoot()->setProperty("WhateverXeDPAltCandidates",self->tglDPAltCandidates,32);
+ // Opt-in: a Type-C DP receptacle may also carry a firmware-built DP tunnel.
+ if(self->tglDPAltCandidates && checkKernelArgument("-wex-tbt-dp"))
+  self->tglTBTCandidates=self->tglDPAltCandidates&0x78;
+ IORegistryEntry::getRegistryRoot()->setProperty("WEXTBTDPCandidates",self->tglTBTCandidates,32);
  const auto &w=self->tglTCWiring;
  uint32_t record[] {355,self->tglTCWiringExplicit,w.valid,w.legacy,w.typeC,w.excluded,
   self->tglAUXParentMask,w.valid?w.legacy&self->tglAUXParentMask:0,
@@ -18409,6 +18414,9 @@ uint32_t XE::wrapTGLProbePort(void *port) {
                 if(base) mode=TGLDPAltProbe::mode(ddi,callbackXE->tglDPAltCandidates,
                     *reinterpret_cast<volatile uint32_t *>(base+0xC4000),
                     *reinterpret_cast<volatile uint32_t *>(base+0x44470));
+                if(base && !mode) mode=TGLTBTDP::mode(ddi,callbackXE->tglTBTCandidates,
+                    *reinterpret_cast<volatile uint32_t *>(base+0xC4000),
+                    *reinterpret_cast<volatile uint32_t *>(base+0x44470));
             }
         }
     }
@@ -18566,7 +18574,8 @@ uint32_t XE::wrapTGLSetPortMode(void *port, uint32_t mode) {
  // and software-result check; locking only our later readback loses updates.
  // This is not a port-use admission/drain gate or a hardware-idle proof.
  auto self=callbackXE;
- if(mode==3 && traceDDI<9 && (self->tglDPAltCandidates&(1U<<traceDDI)) &&
+ if(((mode==3 && traceDDI<9 && (self->tglDPAltCandidates&(1U<<traceDDI))) ||
+     (mode==2 && traceDDI<9 && (self->tglTBTCandidates&(1U<<traceDDI)))) &&
     !tglDPAltColdReady(self->tglObservationController))return kIOReturnNotReady;
  auto caller = __builtin_return_address(0);
  // TC-labelled fixed DP routes use Combo mode1 on ADL-S at both
@@ -21635,6 +21644,18 @@ void XE::tglObserveScanout(void *fb, void *plane, uint32_t event, bool done, uin
 // Capture native upload and, at its final write, read it back under native lock.
 // Per-thread slots span the synchronous gamma call; publication is after it has
 // returned and released its native register lock. Upload and readback stay separate.
+// The donor's mode2 clock path is the only writer of the Gen11 TBT dividers.
+void XE::tglTBTClockWrite(void *access,unsigned long &reg,uint32_t &value) {
+	if (!callbackXE->tglActive || !callbackXE->tglTBTCandidates || (reg!=0x164100 && reg!=0x164104)) return;
+	auto ctl = static_cast<uint8_t *>(callbackXE->tglObservationController);
+	if (!ctl || !access || *reinterpret_cast<void **>(ctl + 0xC40) != access) return;
+	const auto donorReg=reg;const auto donorValue=value;
+	const auto refCode=*reinterpret_cast<uint32_t *>(ctl + 0xEA8);
+	const bool ok=TGLTBTDP::clock(refCode,reg,value);
+	uint32_t record[] {ok,refCode,static_cast<uint32_t>(donorReg),donorValue,static_cast<uint32_t>(reg),value};
+	IORegistryEntry::getRegistryRoot()->setProperty(donorReg==0x164100?"WEXTBTDPClock0":"WEXTBTDPClock1",record,sizeof(record));
+}
+
 void XE::wrapTGLRegisterWrite(void *access, unsigned long reg, uint32_t value) {
 	if (callbackXE->tglActive && callbackXE->tglComboPLLFractionCaller &&
 		reinterpret_cast<uintptr_t>(__builtin_return_address(0)) == callbackXE->tglComboPLLFractionCaller) {
@@ -21649,6 +21670,7 @@ void XE::wrapTGLRegisterWrite(void *access, unsigned long reg, uint32_t value) {
 		}
 	}
     comboClockTranslateWrite(access,reg,value,reinterpret_cast<uintptr_t>(__builtin_return_address(0)));
+	tglTBTClockWrite(access,reg,value);
 	auto &tx = tglClockOffTransaction;
 	if (callbackXE->tglClockOffCaller && reinterpret_cast<uintptr_t>(__builtin_return_address(0)) == callbackXE->tglClockOffCaller &&
 		reg == tx.clockReg && !(value & 0xF0000000U) &&
@@ -22653,6 +22675,18 @@ uint32_t XE::programTGLPanelRate(void *port,const uint8_t *bytes) {
     return 0;
 }
 
+// Native capability discovery reads MSTM_CAP once per connection. Hide it on
+// the tunnel only, and return a hub left in MST mode by another OS to SST.
+void XE::tglTBTSingleStream(void *port,uint32_t address,void *data,uint32_t length) {
+	if(address!=0x21 || !port || !callbackXE->tglTBTCandidates)return;
+	auto p=static_cast<uint8_t *>(port);auto config=*reinterpret_cast<uint32_t **>(p+0x548);
+	if(!config || config[0]>=9 || !(callbackXE->tglTBTCandidates&(1U<<config[0])) ||
+	   *reinterpret_cast<uint32_t *>(p+0x550)!=TGLTBTDP::Mode || !TGLTBTDP::hideMST(address,data,length))return;
+	uint8_t control=0;
+	const auto r=wrapTGLWriteAUX(port,0x111,&control,1);
+	IORegistryEntry::getRegistryRoot()->setProperty("WEXTBTDPSingleStream",r,32);
+}
+
 uint32_t XE::wrapTGLReadAUX(void *port, uint32_t address, void *data, uint32_t length) {
 	auto caller = __builtin_return_address(0);
 	if (const auto staged = stagedTGLTrainingCaps(port,address,length,reinterpret_cast<uintptr_t>(caller))) {
@@ -22664,6 +22698,7 @@ uint32_t XE::wrapTGLReadAUX(void *port, uint32_t address, void *data, uint32_t l
 	const auto r = tglInvokeBootstrapAUX(callbackXE->tglBootstrapAUXReady, 0, port, [&] {
 		return FunctionCast(wrapTGLReadAUX, callbackXE->orgTGLReadAUX)(port, address, data, length);
 	});
+	if(!r)tglTBTSingleStream(port,address,data,length);
 	tglDPCDRecord(port, address, data, length, false, true, r, caller);
 	captureTGLTrainingCaps(port,address,data,length,reinterpret_cast<uintptr_t>(caller),r);
 	return r;
@@ -22720,7 +22755,7 @@ uint32_t XE::wrapTGLTrainingPattern(void *path, uint32_t pattern) {
 				// The selected port and pipe determine the required TGL power wells.
 				// DDI power has request/state pairs indexed by the physical DDI.
 				const uint32_t mainMask = mapping.mainPowerMask(transcoder);
-				const uint32_t ioMask = 3U << (2 * mapping.ddi);
+				const uint32_t ioMask = mapping.ioPowerMask();
 				const bool powered = mainPower != 0xFFFFFFFFU && ioPower != 0xFFFFFFFFU &&
 					(mainPower & mainMask) == mainMask && (ioPower & ioMask) == ioMask;
 				const auto read=[&](uint32_t reg){return *reinterpret_cast<volatile uint32_t *>(base+reg);};
@@ -22774,7 +22809,7 @@ uint32_t XE::wrapTGLTrainingPattern(void *path, uint32_t pattern) {
 				const auto mainPower = *reinterpret_cast<volatile uint32_t *>(base + 0x45404);
 				const auto ioPower = *reinterpret_cast<volatile uint32_t *>(base + 0x45454);
 				const uint32_t mainMask = mapping.mainPowerMask(transcoder);
-				const uint32_t ioMask = 3U << (2 * mapping.ddi);
+				const uint32_t ioMask = mapping.ioPowerMask();
 				if (mainPower == 0xFFFFFFFFU || ioPower == 0xFFFFFFFFU ||
 					(mainPower & mainMask) != mainMask || (ioPower & ioMask) != ioMask) {
 					tglObserveActivation(callbackXE->tglObservationController, port, path, 1, true, result);
@@ -23129,7 +23164,7 @@ void XE::wrapTGLSetDklDPMode(void *port) {
   mode==3 && callbackXE->tglDPSSTMode(config[0],mode) && (lanes==1 || lanes==2 || lanes==4);
  if(!replace)FunctionCast(wrapTGLSetDklDPMode,callbackXE->orgTGLSetDklDPMode)(port);
 
-	if (!config || !callbackXE->tglDPSSTMode(config[0],mode) || config[3] != 1 ||
+	if (!config || mode==2 || !callbackXE->tglDPSSTMode(config[0],mode) || config[3] != 1 ||
 		(lanes != 1 && lanes != 2 && lanes != 4)) return;
 	uint32_t pin=0,selected[2]{};
 	if(mode==3) {

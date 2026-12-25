@@ -769,10 +769,11 @@ private:
  // Native mode setter owns FIA1 bits 0/1 correctly on modular TGL. Later
  // instances need the new mode backend, regardless of available PHY math.
  uint32_t tglTCAutoCandidates {},tglTCAutoRegistered {};
- uint32_t tglDPAltCandidates {},tglComboDPMask {};
+ uint32_t tglDPAltCandidates {},tglComboDPMask {},tglTBTCandidates {};
  XELP::Display12SSTRoutes tglSSTRoutes() const {
   auto routes=tglTCWiring.sstRoutes(tglAUXParentMask,
    tglTCAutoCandidates&__atomic_load_n(&tglTCAutoRegistered,__ATOMIC_ACQUIRE),tglDPAltCandidates);
+  routes.tbt=tglTBTCandidates;
   routes.combo=adlsDisplaySelected ? (adlsWiring.valid?adlsWiring.dp:0) : tglComboDPMask;
   routes.panel=adlsDisplaySelected && adlsWiring.valid ? adlsWiring.panel : 0;
   return routes;
@@ -797,6 +798,7 @@ private:
  bool tglTCModeAllowed(uint32_t ddi,uint32_t mode) const {
   if(ddi>=9 || !(tglTCAutoCandidates&(1U<<ddi)))return true;
   return mode==0 || (mode==3 && (tglDPAltCandidates&(1U<<ddi))) ||
+   (mode==2 && (tglTBTCandidates&(1U<<ddi))) ||
    (mode==4 && (__atomic_load_n(&tglTCAutoRegistered,__ATOMIC_ACQUIRE)&(1U<<ddi)));
  }
  static bool tglLoadTCWiring(IOService *provider);
@@ -805,9 +807,9 @@ private:
  }
 	uint32_t tglAUXParentRefs[9] {};
 	bool tglAUXParentEligible(uint32_t ddi) const {
-		return tglAUXParentReady && tglSSTRoutes().fixed(ddi).auxParentPG!=0;
+		return tglAUXParentReady && tglSSTRoutes().auxParentPG(ddi)!=0;
 	}
-	uint32_t tglAUXParentPG(uint32_t ddi) const {return tglSSTRoutes().fixed(ddi).auxParentPG;}
+	uint32_t tglAUXParentPG(uint32_t ddi) const {return tglSSTRoutes().auxParentPG(ddi);}
 	static void wrapTGLEnableAUXPower(void *power, uint32_t ddi);
 	static void wrapTGLDisableAUXPower(void *power, uint32_t ddi);
 	static uint32_t wrapTGLRunAUX(void *port, uint32_t command, uint32_t *packet, uint32_t length, bool flag);
@@ -842,6 +844,8 @@ private:
 	static uint32_t wrapTGLDisableDisplay(void *controller, void *fb, void *path, uint8_t flag);
 	static void wrapTGLEnablePipe(void *controller, void *fb, void *path, const void *timing);
 	static uint32_t wrapTGLReadAUX(void *port, uint32_t address, void *data, uint32_t length);
+	static void tglTBTSingleStream(void *port,uint32_t address,void *data,uint32_t length);
+	static void tglTBTClockWrite(void *access,unsigned long &reg,uint32_t &value);
 	static uint32_t wrapTGLWriteAUX(void *port, uint32_t address, void *data, uint32_t length);
 	static uint32_t wrapTGLI2CAUX(void *port, uint32_t command, uint32_t *packet, uint32_t length, uint8_t flag);
 	mach_vm_address_t orgTGLFreeResources {}, orgTGLFreePathResources {}, orgTGLAllocateResources {};

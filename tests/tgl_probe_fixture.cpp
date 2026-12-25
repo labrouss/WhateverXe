@@ -8,6 +8,7 @@
 #include "kern_tgl_port_map.hpp"
 #include "kern_xelp_probe.hpp"
 #include "kern_tgl_tc_boot.hpp"
+#include "kern_tgl_tbt_dp.hpp"
 struct IOService;
 #define arrsize(a) (sizeof(a)/sizeof((a)[0]))
 #define SYSLOG(...)
@@ -113,6 +114,21 @@ int main(int argc,char **) {
   hpd=hp<<25;live=(modular<<4)|(alt<<13);ready=rd<<1;
   const auto expected=hp&&rd&&!alt?4u:0u;
   assert(XE::wrapTGLProbePort(port)==expected);++cases;
+ }
+ // Thunderbolt-alt: only with the opt-in mask, and only for its own signal.
+ {
+  auto &north=*reinterpret_cast<uint32_t *>(mmio+0x44470);live=0x10;ready=0;object.tglDPAltCandidates=1u<<4;
+  alignas(8) uint8_t controller[0xD00] {};*reinterpret_cast<void **>(controller+0xC40)=access;
+  auto bound=reinterpret_cast<uint32_t *>(reinterpret_cast<uint8_t *>(object.tglPlatformCopy)+0x20+24*4);bound[0]=4;
+  object.tglObservationController=controller;*reinterpret_cast<uint32_t **>(port+0x548)=bound;
+  for(bool enabled:{false,true})for(unsigned tbt:{0u,1u})for(unsigned alt:{0u,1u})for(unsigned fixed:{0u,1u}) {
+   object.tglTBTCandidates=enabled?1u<<4:0;hpd=fixed<<25;north=(tbt<<1)|(alt<<17);
+   const uint32_t want=fixed?0:alt&&!tbt?3:enabled&&tbt&&!alt?2:0;
+   assert(XE::wrapTGLProbePort(port)==want);
+  }
+  north=1;object.tglTBTCandidates=1u<<4;hpd=0;assert(XE::wrapTGLProbePort(port)==0); // other port's tunnel
+  north=2;*reinterpret_cast<uint32_t **>(port+0x548)=config;assert(XE::wrapTGLProbePort(port)==0); // unbound record
+  north=0;object.tglDPAltCandidates=object.tglTBTCandidates=0;object.tglObservationController=nullptr;
  }
  hpd=1u<<25;live=0x10;ready=2;length=0x1638A4;
  assert(XE::wrapTGLProbePort(port)==4); // exact final word included
