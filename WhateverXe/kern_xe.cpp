@@ -99,6 +99,7 @@ void endTGLBootMode(void *path) {
 #include "kern_tgl_pcode_edram.hpp"
 #include "kern_tgl_tc_cold.hpp"
 #include "kern_tgl_boot_readout.hpp"
+#include "kern_tgl_tbt_aux.hpp"
 #include "kern_tgl_start_order.hpp"
 #include "kern_donor.hpp"
 #include "kern_tgl_csb.hpp"
@@ -14647,7 +14648,7 @@ bool XE::processKextFull(KernelPatcher &patcher, size_t index, mach_vm_address_t
     IORegistryEntry::getRegistryRoot()->setProperty("TGLTCNativeABIReady",f.complete());
     patcher.clearError();
    }
-   if(checkKernelArgument("-wex-tc-bootstrap")) {
+   if(checkKernelArgument("-wex-tc-bootstrap") || checkKernelArgument("-wex-tbt-aux")) {
     const uint8_t initBytes[] {0x55,0x48,0x89,0xe5,0x41,0x57,0x41,0x56,0x41,0x55,0x41,0x54,0x53,0x48,0x83,0xec,0x18,0x48,0xff,0x05,0xe8,0x76,0x08,0x00},getBytes[] {0x55,0x48,0x89,0xe5,0x53,0x50,0x48,0x89,0xfb,0x48,0xff,0x05,0xac,0x5e,0x08,0x00,0x85,0xf6,0x74,0x18,0xb8,0x01,0x00,0x00},putBytes[] {0x55,0x48,0x89,0xe5,0x53,0x50,0x48,0x89,0xfb,0x48,0xff,0x05,0x5a,0x67,0x08,0x00,0x85,0xf6,0x74,0x23,0xb8,0x01,0x00,0x00};
     const auto init=patcher.solveSymbol<mach_vm_address_t>(index,"__ZN19AppleIntelPowerWell4initEP31AppleIntelFramebufferController",address,size);
     const bool known=size>0x5BEF4 && init==address+0x59F88 && tglEnablePG==address+0x5BEDC && tglDisablePG==address+0x5B366 &&
@@ -19022,7 +19023,8 @@ void XE::tglBeginTCColdProtection(void *controller) {
  // Qualified DP-alt ports need TC-cold blocked before the native mode/FIA
  // transaction. Keep the controller-wide bootstrap token until inherited
  // and runtime use can be fully inventoried; never unblock from a zero AUX count.
- if(!callbackXE->tglDPAltCandidates && !checkKernelArgument("-wex-tc-bootstrap"))return;
+ if(!callbackXE->tglDPAltCandidates && !checkKernelArgument("-wex-tc-bootstrap") &&
+    !checkKernelArgument("-wex-tbt-aux"))return;
  tglTCBootstrapRun(controller,callbackXE->tglPcodeNativeReady());
  if(callbackXE->tglBootstrapAUXReady && __atomic_load_n(&tglTCBootstrap.stage,__ATOMIC_ACQUIRE)==2 &&
     tglTCBootstrap.controller==controller && tglTCBootstrap.lock && tglTCBootstrap.record[4]==0) {
@@ -19049,6 +19051,51 @@ struct TGLBootReadoutIO {
  uint32_t read(uint32_t r){return *reinterpret_cast<volatile uint32_t *>(state.base+r);}
  void nativeGetPG4(){get(power,4);}void nativePutPG4(){put(power,4);}
 };
+// -wex-tbt-aux: one bounded DPCD read per Thunderbolt-alt port while native
+// startup still excludes AUX users and TC-cold plus PG1..4 are held.
+struct TGLTBTAuxIO {
+ TGLBootReadoutIO &io;
+ bool readable(uint32_t r){return io.readable(r);}
+ uint32_t read(uint32_t r){return io.read(r);}
+ void write(uint32_t r,uint32_t v){*reinterpret_cast<volatile uint32_t *>(io.state.base+r)=v;}
+ void delayUs(unsigned n){IODelay(n);}
+};
+static TGLTBTAux::Result tglTBTAuxResult;
+static void __attribute__((noinline)) tglTBTAuxPublish(const char *stage) {
+ auto root=IORegistryEntry::getRegistryRoot();
+ root->setProperty("WEXTBTAuxStage",stage);
+ root->setProperty("WEXTBTAuxHPD",tglTBTAuxResult.hpd,32);
+ static const char *const names[] {"not-run","success","no-thunderbolt-sink","unavailable","in-use",
+                                   "no-answer","short-reply","rejected","restore-failed"};
+ for(unsigned tc=0;tc<4;++tc) {
+  const auto &p=tglTBTAuxResult.ports[tc];
+  char key[32];
+  snprintf(key,sizeof(key),"WEXTBTAuxTC%uStatus",tc+1);
+  root->setProperty(key,names[static_cast<uint32_t>(p.status)]);
+  if(p.status==TGLTBTAux::Status::NotRun || p.status==TGLTBTAux::Status::NoSink)continue;
+  const uint32_t trace[] {p.controlBefore,p.controlAfter,p.wellBefore,p.wellHeld,p.wellAfter,p.lastStatus,p.reply,p.restored};
+  snprintf(key,sizeof(key),"WEXTBTAuxTC%uTrace",tc+1);
+  root->setProperty(key,const_cast<uint32_t *>(trace),sizeof(trace));
+  snprintf(key,sizeof(key),"WEXTBTAuxTC%uDPCD",tc+1);
+  root->setProperty(key,const_cast<uint8_t *>(p.caps),sizeof(p.caps));
+  if(p.haveExtended) {
+   snprintf(key,sizeof(key),"WEXTBTAuxTC%uDPCDExt",tc+1);
+   root->setProperty(key,const_cast<uint8_t *>(p.extended),sizeof(p.extended));
+  }
+  if(p.haveMST) {
+   snprintf(key,sizeof(key),"WEXTBTAuxTC%uMST",tc+1);
+   root->setProperty(key,p.mst,8);
+  }
+ }
+}
+// Separate frame: the ordinary startup hook must not carry a second result.
+static void __attribute__((noinline)) tglTBTAuxCapture(TGLBootReadoutIO &io) {
+ bool ran=false;
+ tglBootReadout=TGLBootReadout::capture(io,[&](const TGLBootReadout::Result &) {
+  TGLTBTAuxIO aux {io};TGLTBTAux::run(aux,tglTBTAuxResult);ran=true;
+ });
+ tglTBTAuxPublish(ran ? "ran" : "power-not-ready");
+}
 void XE::wrapTGLPowerInit(void *power,void *controller) {
  auto self=callbackXE;
  FunctionCast(wrapTGLPowerInit,self->orgTGLPowerInit)(power,controller);
@@ -19061,11 +19108,13 @@ void XE::wrapTGLPowerInit(void *power,void *controller) {
     *reinterpret_cast<void **>(p+0x78)==*reinterpret_cast<void **>(c+0xC40) && !p[0x18]) {
   TGLBootReadoutIO io {p,state,reinterpret_cast<void (*)(void *,uint32_t)>(self->tglEnablePG),
                            reinterpret_cast<void (*)(void *,uint32_t)>(self->tglDisablePG)};
-  tglBootReadout=TGLBootReadout::capture(io);
+  if(checkKernelArgument("-wex-tbt-aux"))tglTBTAuxCapture(io);
+  else tglBootReadout=TGLBootReadout::capture(io);
   // Exceptional unbalanced native get cannot be undone blindly. Retain the
   // power object as well as the already-retained controller/map for diagnosis.
   if(tglBootReadout.pgHeld)static_cast<OSObject *>(power)->retain();
  }
+ else if(checkKernelArgument("-wex-tbt-aux"))tglTBTAuxPublish("preconditions-not-met");
  __atomic_store_n(&tglBootReadoutStage,2,__ATOMIC_RELEASE);
  IORegistryEntry::getRegistryRoot()->setProperty("TGLBootReadout",&tglBootReadout,sizeof(tglBootReadout));
 }
