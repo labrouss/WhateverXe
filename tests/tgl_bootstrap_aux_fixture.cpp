@@ -30,6 +30,7 @@ struct XE {
  static uint32_t sendTGLAUXWrite(void*,uint32_t,void*,uint32_t,void*);
  static uint32_t wrapTGLReadAUX(void*,uint32_t,void*,uint32_t);
  static uint32_t wrapTGLWriteAUX(void*,uint32_t,void*,uint32_t);
+ static void tglTBTSingleStream(void*,uint32_t,void*,uint32_t){}
  static uint32_t wrapTGLI2CAUX(void*,uint32_t,uint32_t*,uint32_t,uint8_t);
 };
 XE driver,*callbackXE=&driver;

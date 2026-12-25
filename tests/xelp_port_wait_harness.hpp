@@ -27,7 +27,7 @@ struct XE {
  TGLTCWiring tglTCWiring {TGLTCWiring::fromMasks(0,0,0)};
  bool adlsDisplaySelected=false,tglHDMIWiringApplied=false;
  uint32_t tglAUXParentMask=TGLTCWiring::Mask,tglTCAutoCandidates=0,tglTCAutoRegistered=0;
- uint32_t tglDPAltCandidates=0,tglComboDPMask=0;
+ uint32_t tglTBTCandidates {},tglDPAltCandidates=0,tglComboDPMask=0;
  void *currentFramebuffer=nullptr;
  // ROUTING
  static XELP::LinkRequirements framebufferLinkRequirements(void*,uint32_t);

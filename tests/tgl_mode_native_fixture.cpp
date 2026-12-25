@@ -42,7 +42,7 @@ struct XE {
  XELP::Profile xeProfile=XELP::identify(0x9a498086,1);
  bool tglActive=true,tglDPAltFiaReady=true;
  bool adlsDisplaySelected=false;AlderLakeS::Wiring adlsWiring;alignas(8) uint8_t tglPlatformCopy[0x1c0]{};
- uint32_t tglDPAltCandidates=0;void *tglObservationController=nullptr;
+ uint32_t tglDPAltCandidates=0,tglTBTCandidates=0;void *tglObservationController=nullptr;
  static void tglRecordStartOrder(unsigned,void*,unsigned=9,uint64_t=0,uint64_t=0,uint64_t=0) {}
  static void tglRecordNativeModeBinding(void *,uint32_t,uint32_t) {}
  TGLNativeFiaContext tglNativeFiaContext; bool tglNativeFiaReady=false; uint32_t tglModularProbed=0;
