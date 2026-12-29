@@ -18419,6 +18419,9 @@ uint32_t XE::wrapTGLProbePort(void *port) {
                     *reinterpret_cast<volatile uint32_t *>(base+0x44470));
             }
         }
+        if(mode!=4 && ddi>=3 && ddi<=6 && (callbackXE->tglTBTCandidates&(1U<<ddi)) &&
+           *reinterpret_cast<uint32_t *>(bytes+0x550)==TGLTBTDP::Mode)
+            mode=tglTBTReleaseStale(port,ddi,mode);
     }
     tglAUXRecord(port,7,true,mode,0,0);
     // Register a fixed-DP backend only after the provider's powered mode4
@@ -22673,6 +22676,28 @@ uint32_t XE::programTGLPanelRate(void *port,const uint8_t *bytes) {
         return uint32_t(kIOReturnNotReady);
     slot.committed = true;
     return 0;
+}
+
+// Re-probe of a port the donor holds in Thunderbolt mode 2. A sink that no
+// longer answers AUX returns the port to native mode 0, which drops the
+// donor's AUX_TBT reference and, through wrapTGLDisableAUXPower, our PW3
+// parent lease. A port whose sink answers keeps its probed mode.
+uint32_t XE::tglTBTReleaseStale(void *port,uint32_t ddi,uint32_t mode) {
+	auto bytes=static_cast<uint8_t *>(port);
+	const auto native=*reinterpret_cast<uint32_t *>(bytes+0x550);
+	uint8_t revision=0;
+	const auto first=wrapTGLReadAUX(port,0,&revision,1);
+	uint32_t second=0;
+	if(first){IOSleep(10);second=wrapTGLReadAUX(port,0,&revision,1);}
+	if(!TGLTBTDP::sinkGone(native,first,second))return mode;
+	const auto reset=wrapTGLSetPortMode(port,0);
+	static uint32_t count {};
+	uint32_t record[] {__sync_add_and_fetch(&count,1),ddi,mode,first,second,reset,
+		*reinterpret_cast<uint32_t *>(bytes+0x550),callbackXE->tglAUXParentRefs[ddi]};
+	char key[32];snprintf(key,sizeof(key),"WEXTBTDPRelease%u",ddi);
+	IORegistryEntry::getRegistryRoot()->setProperty(key,record,sizeof(record));
+	SYSLOG("igfx","TGL TBT ddi=%u no sink, mode 2 -> 0 result=%x parentRefs=%u",ddi,reset,callbackXE->tglAUXParentRefs[ddi]);
+	return 0;
 }
 
 // Native capability discovery reads MSTM_CAP once per connection. Hide it on

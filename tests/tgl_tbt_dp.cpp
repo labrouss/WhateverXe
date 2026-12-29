@@ -24,6 +24,9 @@ int main(){
   assert(m==(tc && chosen && tbt && !fixed && !alt?2u:0u));
  }
  assert(!TGLTBTDP::mode(3,8,UINT32_MAX,1) && !TGLTBTDP::mode(3,8,0,UINT32_MAX));
+ // Only a mode-2 port whose sink failed both AUX reads is released.
+ for(uint32_t native=0;native<6;++native)for(uint32_t a=0;a<3;++a)for(uint32_t c=0;c<3;++c)
+  assert(TGLTBTDP::sinkGone(native,a,c)==(native==2 && a && c));
  uint8_t b[2]={0xFF,0xFF};assert(TGLTBTDP::hideMST(0x21,b,1) && b[0]==0xFE && b[1]==0xFF);
  assert(!TGLTBTDP::hideMST(0x21,b,1));b[0]=1;
  assert(!TGLTBTDP::hideMST(0x20,b,1) && !TGLTBTDP::hideMST(0x21,b,2) && !TGLTBTDP::hideMST(0x21,nullptr,1) && b[0]==1);

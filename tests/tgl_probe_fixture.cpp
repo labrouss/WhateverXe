@@ -31,6 +31,8 @@ struct IORegistryEntry {
 void tglAUXRecord(void *,uint32_t,bool,uint32_t,uint32_t,uint32_t) {}
 uint32_t providerProbe(void *);
 uint32_t nativeHPD(void *) {return 1;}
+// Stale mode-2 release: the probe chooses when to ask; the release decides.
+uint32_t staleCalls=0;bool staleRelease=false;
 struct XE {
  bool adlsDisplaySelected=false;AlderLakeS::Wiring adlsWiring;
  uint32_t tglModularProbed=0;
@@ -43,6 +45,7 @@ struct XE {
  static uint32_t wrapTGLHPDState(void *);
  bool xelpBindProbe(void*) {return xelpProviderProbe!=0;}
  // TC_WIRING_FIELDS
+ static uint32_t tglTBTReleaseStale(void *,uint32_t,uint32_t mode) {++staleCalls;return staleRelease?0:mode;}
  static void tglRecordStartOrder(unsigned,void*,unsigned=9,uint64_t=0,uint64_t=0,uint64_t=0) {} static uint32_t wrapTGLProbePort(void *); };
 XE object, *callbackXE=&object;
 uint32_t providerProbe(void *p) {
@@ -126,6 +129,22 @@ int main(int argc,char **) {
    const uint32_t want=fixed?0:alt&&!tbt?3:enabled&&tbt&&!alt?2:0;
    assert(XE::wrapTGLProbePort(port)==want);
   }
+  // A port already in native mode 2 is offered for release on every probe
+  // of an enabled Thunderbolt candidate, whatever HPD says; others never are.
+  auto &native=*reinterpret_cast<uint32_t *>(port+0x550);
+  for(bool enabled:{false,true})for(uint32_t current:{0u,2u,3u,4u})for(unsigned tbt:{0u,1u})for(bool release:{false,true}) {
+   object.tglTBTCandidates=enabled?1u<<4:0;hpd=0;north=tbt<<1;native=current;staleRelease=release;staleCalls=0;
+   const bool offered=enabled && current==2;
+   const uint32_t probed=enabled&&tbt?2:0;
+   assert(XE::wrapTGLProbePort(port)==(offered&&release?0:probed));
+   assert(staleCalls==(offered?1u:0u));
+  }
+  // A legacy mode-4 result is never offered, even on a mode-2 port.
+  native=2;staleCalls=0;object.tglTBTCandidates=1u<<4;hpd=1u<<25;north=0;live=0x10;ready=2;
+  *reinterpret_cast<uint32_t **>(port+0x548)=config;
+  assert(XE::wrapTGLProbePort(port)==4 && !staleCalls);
+  *reinterpret_cast<uint32_t **>(port+0x548)=bound;live=0x10;ready=0;
+  native=0;staleRelease=false;hpd=0;
   north=1;object.tglTBTCandidates=1u<<4;hpd=0;assert(XE::wrapTGLProbePort(port)==0); // other port's tunnel
   north=2;*reinterpret_cast<uint32_t **>(port+0x548)=config;assert(XE::wrapTGLProbePort(port)==0); // unbound record
   north=0;object.tglDPAltCandidates=object.tglTBTCandidates=0;object.tglObservationController=nullptr;

@@ -30,6 +30,16 @@ struct TGLTBTDP {
   reg=first?0x16429C:0x1642A0;value=first?divider:0;
   return true;
  }
+ // A mode-2 port keeps the donor's AUX_TBT reference, and the PW3 parent lease
+ // paired with it, until native mode 0. After an unplug the Thunderbolt live
+ // bit can stay set, so HPD alone would keep the port in mode 2 for the rest of
+ // the boot and hold the package out of its deepest idle state. Linux takes
+ // AUX power per transfer only. The sink decides: two failed DPCD reads on a
+ // port already in mode 2 mean nothing is there. Both results are native AUX
+ // return codes, 0 = success.
+ static bool sinkGone(uint32_t nativeMode,uint32_t first,uint32_t second) {
+  return nativeMode==Mode && first && second;
+ }
  // Present an MST hub as SST: this backend has no payload/stream support.
  static bool hideMST(uint32_t address,void *data,uint32_t length) {
   if(address!=0x21 || length!=1 || !data)return false;

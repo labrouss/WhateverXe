@@ -846,6 +846,7 @@ private:
 	static uint32_t wrapTGLReadAUX(void *port, uint32_t address, void *data, uint32_t length);
 	static void tglTBTSingleStream(void *port,uint32_t address,void *data,uint32_t length);
 	static void tglTBTClockWrite(void *access,unsigned long &reg,uint32_t &value);
+	static uint32_t tglTBTReleaseStale(void *port,uint32_t ddi,uint32_t mode);
 	static uint32_t wrapTGLWriteAUX(void *port, uint32_t address, void *data, uint32_t length);
 	static uint32_t wrapTGLI2CAUX(void *port, uint32_t command, uint32_t *packet, uint32_t length, uint8_t flag);
 	mach_vm_address_t orgTGLFreeResources {}, orgTGLFreePathResources {}, orgTGLAllocateResources {};
